@@ -11,7 +11,7 @@ alteração na branch `main`.
 | Nome | RA |
 |---|---|
 | Bernardo Henrique Silva Corte | 26174736 |
-| Gabriel Ferreira Moreno | (preencher) |
+| Gabriel Ferreira Moreno | 26175344 |
 
 ## Arquitetura
 
