@@ -1,108 +1,113 @@
-# PagaJá · One-Page na AWS — LAB11 Projeto Cloud (Case 4)
+# PagaJá · One-Page na AWS
 
-One-page da **PagaJá** (Fintech · Meios de Pagamento) publicada em uma **EC2**, empacotada em **Docker** e
-implantada automaticamente por um pipeline **CI/CD no GitHub Actions**.
+**LAB11 – Projeto Cloud · DevOps · Turma A · Case 4 (Fintech · Meios de Pagamento)**
+
+One-page institucional da PagaJá hospedada em uma instância **Amazon EC2**, empacotada em
+**Docker** e implantada automaticamente por um pipeline **CI/CD no GitHub Actions** a cada
+alteração na branch `main`.
 
 ## Integrantes
 
 | Nome | RA |
 |---|---|
 | Bernardo Henrique Silva Corte | 26174736 |
-| Gabriel Ferreira Moreno | __________ |
+| Gabriel Ferreira Moreno | (preencher) |
 
 ## Arquitetura
 
 ```
- dev ──git push──▶ GitHub (repositório)
-                      │
-                      ▼
-              GitHub Actions
-   ┌──────────────────┼────────────────────┐
-   │ CI               │ CD                 │
-   │ lint HTML        │ build + push       │
-   │ lint Dockerfile  │   ghcr.io          │
-   │ build + teste    │ deploy SSH ──────────▶ EC2 (Amazon Linux 2023)
-   └──────────────────┴────────────────────┘     Docker: nginx + one-page :80
-                                                       ▲
-                                          navegador ───┘ http://IP-PÚBLICO
+ desenvolvedor ──git push──▶ GitHub (repositório)
+                                │
+                                ▼
+                         GitHub Actions
+        ┌───────────────────────┼─────────────────────────┐
+        │ CI                    │ CD                      │
+        │ • lint HTML           │ • build + push imagem   │
+        │ • lint Dockerfile     │   → ghcr.io             │
+        │ • build + teste       │ • deploy via SSH ───────────▶ Amazon EC2 (Ubuntu)
+        └───────────────────────┴─────────────────────────┘      Docker · Nginx · porta 80
+                                                                       ▲
+                                                     usuário ──HTTP────┘
 ```
 
-| Arquivo | Para que serve |
-|---|---|
-| `site/index.html` | One-page do Case 4 (PagaJá) |
-| `Dockerfile` | Imagem Nginx Alpine com a página, healthcheck e rótulo configurável |
-| `docker/nginx.conf` | Rota `/health`, cabeçalhos de segurança, gzip |
-| `docker/40-instance-label.sh` | Injeta `INSTANCE_LABEL` no rodapé ao subir o contêiner |
-| `.github/workflows/ci-cd.yml` | Pipeline CI/CD (3 jobs: `ci` → `build-push` → `deploy`) |
-| `ec2/user-data.sh` | Script de inicialização da EC2 (instala Docker e publica a página) |
+## Tecnologias
 
----
+| Camada | Tecnologia | Papel |
+|---|---|---|
+| Computação | Amazon EC2 (t3.micro, Ubuntu) | Servidor que hospeda a aplicação |
+| Contêiner | Docker + Nginx Alpine | Empacota e serve a página estática |
+| Repositório | GitHub | Versionamento e rastreabilidade do código |
+| Registro de imagens | GitHub Container Registry (ghcr.io) | Armazena cada versão da imagem |
+| Pipeline | GitHub Actions | Automação de CI/CD |
 
-## Passo a passo
+## Estrutura do repositório
 
-### Fase 2 · GitHub (faça primeiro — a EC2 baixa o código daqui)
-1. Crie um repositório **público** chamado `pagaja-onepage` em github.com/new (sem README).
-2. Na pasta deste projeto:
-   ```bash
-   git init -b main
-   git add .
-   git commit -m "One-page PagaJá + Dockerfile + pipeline CI/CD"
-   git remote add origin https://github.com/BH2731/pagaja-onepage.git
-   git push -u origin main
-   ```
-   O primeiro push já roda o job **CI**. Os jobs de CD vão falhar até a EC2 existir — normal.
+```
+.
+├── .github/workflows/ci-cd.yml   # pipeline CI/CD
+├── docker/
+│   ├── nginx.conf                # rota /health, cabeçalhos de segurança, gzip
+│   └── 40-instance-label.sh      # injeta o rótulo da instância no rodapé
+├── ec2/user-data.sh              # provisionamento inicial da EC2
+├── site/index.html               # one-page da PagaJá
+└── Dockerfile                    # definição da imagem
+```
 
-📸 **Evidência Fase 2:** página do repositório mostrando arquivos, commits e o link.
+## Pipeline CI/CD
 
-### Fase 1 · EC2 + página no ar
-1. Console AWS → **EC2 → Launch instance**
-   - Nome: `pagaja-ec2-01` · AMI: **Amazon Linux 2023** · Tipo: **t2.micro / t3.micro** (free tier)
-   - **Key pair:** crie uma nova (`pagaja-key`, formato `.pem`) e guarde o arquivo.
-   - **Security group:** libere **HTTP (80)** de `0.0.0.0/0` e **SSH (22)** de `0.0.0.0/0`
-     (o GitHub Actions conecta de IPs variáveis — ver nota de segurança no fim).
-   - **Advanced details → User data:** cole o conteúdo de `ec2/user-data.sh`
-     (confira a linha `REPO_URL`).
-2. Aguarde ~2–3 min e acesse `http://IP-PÚBLICO` no navegador.
-   O rodapé deve mostrar **"Servido por pagaja-ec2-01"**.
+O workflow `CI/CD PagaJá` é disparado em todo `push` e `pull request` na `main`,
+e também pode ser executado manualmente.
 
-📸 **Evidência Fase 1:** navegador com o IP público na barra de endereço e o rótulo no rodapé.
+| Job | Etapa | O que faz |
+|---|---|---|
+| `ci` | Integração contínua | Valida o HTML (htmlhint) e o Dockerfile (hadolint), constrói a imagem, sobe um contêiner de teste e verifica a rota `/health` e o conteúdo da página |
+| `build-push` | Entrega contínua | Publica a imagem no `ghcr.io` com duas tags: `latest` e o hash curto do commit |
+| `deploy` | Implantação contínua | Conecta na EC2 via SSH, baixa a nova imagem, substitui o contêiner e executa um *smoke test* no IP público |
 
-### Fase 3 · Pipeline CI/CD (GitHub Actions)
-1. No repositório: **Settings → Secrets and variables → Actions**
-   - aba **Secrets** → `EC2_SSH_KEY` = conteúdo inteiro do arquivo `pagaja-key.pem`
-   - aba **Variables** → `EC2_HOST` = IP público da EC2
-2. **Actions → CI/CD PagaJá → Run workflow** (ou faça um novo push).
-3. O pipeline executa:
-   - **CI · lint, build e teste** — valida HTML e Dockerfile, constrói a imagem e testa o contêiner
-   - **CD · publicar imagem** — envia para `ghcr.io/bh2731/pagaja-onepage` (tags `latest` e commit)
-   - **CD · deploy na EC2** — via SSH, troca o contêiner e faz *smoke test* no IP público
-4. Recarregue a página: o rodapé passa a mostrar **"pagaja-ec2-01 · v1a2b3c4"** (hash do commit).
+Os jobs de CD só rodam se o CI passar, e apenas para a branch `main`, de modo que uma versão
+com erro não chega ao servidor. Cada versão publicada aparece no rodapé da página no formato
+`pagaja-ec2-01 · v<commit>`, o que permite verificar qual commit está em produção.
 
-**Para demonstrar o CD no vídeo:** edite algo visível em `site/index.html` (ex.: um título), faça
-commit + push, mostre o pipeline rodando e recarregue a página — o texto e a versão no rodapé mudam.
+### Configuração necessária (Settings → Secrets and variables → Actions)
 
-📸 **Evidência Fase 3:** grafo dos 3 jobs concluídos + aba Actions com o histórico de execuções.
+| Tipo | Nome | Conteúdo |
+|---|---|---|
+| Secret | `EC2_SSH_KEY` | Chave privada (.pem) de acesso à instância |
+| Variable | `EC2_HOST` | IP público da EC2 |
+| Variable | `EC2_USER` | Usuário SSH (`ubuntu`) |
 
-### Fase 4 · Dockerfile (IaaS)
-- `Dockerfile`: base `nginx:1.27-alpine`, copia a página e a config, define `INSTANCE_LABEL`,
-  expõe a porta 80 e declara `HEALTHCHECK` em `/health`.
-- Uso no pipeline: `docker build` no job CI, `build-push-action` no job de publicação e
-  `docker run` na EC2 no job de deploy.
-- Teste local (opcional): `docker build -t pagaja . && docker run -p 8080:80 pagaja` → http://localhost:8080
+## Dockerfile
 
-📸 **Evidência Fase 4:** o `Dockerfile` aberto + os passos de build/push/run no log do pipeline.
-Na EC2 (opcional): `docker ps` mostrando o contêiner `pagaja` com status `healthy`.
+- Base `nginx:1.27-alpine`, imagem leve (~50 MB).
+- Copia a página e a configuração do Nginx.
+- Variável `INSTANCE_LABEL`, aplicada na inicialização do contêiner, identifica qual servidor
+  e qual versão atenderam a requisição.
+- `HEALTHCHECK` consulta `/health` a cada 30 s; o Docker marca o contêiner como `unhealthy`
+  se a página parar de responder.
+- No servidor, o contêiner roda com `--restart unless-stopped` e volta sozinho após
+  reinicializações da instância.
 
----
+Execução local:
 
-## Roteiro sugerido para o vídeo
-1. **Identificação** — nome, RA, Case 4 · PagaJá (Fintech: escala, integração, KPIs, turnover na TI).
-2. **Arquitetura** — o diagrama acima: GitHub → Actions → ghcr.io → EC2/Docker.
-3. **Demonstração CI/CD** — alterar a página, push, jobs rodando, página atualizada com nova versão.
-4. **Ligação com o case** — healthcheck e smoke test (disponibilidade-alvo 99,95%),
-   deploy automatizado e documentado (reduz dependência de pessoas, relevante com 18% de turnover).
+```bash
+docker build -t pagaja-onepage .
+docker run -p 8080:80 -e INSTANCE_LABEL=local pagaja-onepage
+# http://localhost:8080
+```
 
-## Nota de segurança
-SSH aberto para `0.0.0.0/0` facilita o lab, mas em produção o ideal seria usar
-**AWS Systems Manager (SSM)** ou um runner self-hosted, sem porta 22 exposta. Vale citar no relatório.
-Ao terminar a disciplina, **encerre (Terminate) a instância** para não gerar custo.
+## Relação com o case PagaJá
+
+- **Disponibilidade (meta de 99,95%):** healthcheck no contêiner, reinício automático e
+  smoke test após cada deploy.
+- **Escala e picos de campanha:** a aplicação é uma imagem imutável e versionada, que pode
+  ser executada em várias instâncias atrás de um balanceador sem alteração de código.
+- **Turnover na TI (18%):** o processo de publicação está descrito em código (Dockerfile e
+  workflow) e não depende do conhecimento de uma pessoa específica.
+- **Rastreabilidade:** cada versão em produção corresponde a um commit identificável.
+
+## Segurança e melhorias futuras
+
+- A porta 22 está aberta para permitir o deploy a partir dos runners do GitHub. Em produção,
+  o recomendado seria usar AWS Systems Manager (SSM) ou um runner self-hosted.
+- Adicionar HTTPS (certificado via ACM + Application Load Balancer).
+- Auto Scaling Group com múltiplas instâncias para alta disponibilidade real.
