@@ -1,0 +1,142 @@
+# =====================================================================
+#  PagaJá · One-Page — Pipeline CI/CD (Fase 3)
+#
+#  CI  (Integração Contínua)  -> em todo push e pull request:
+#        1. Lint do HTML e do Dockerfile
+#        2. Build da imagem Docker
+#        3. Teste: sobe o contêiner e verifica /health e o rótulo
+#
+#  CD  (Entrega/Implantação Contínua) -> só em push na branch main:
+#        4. Publica a imagem no GitHub Container Registry (ghcr.io)
+#        5. Conecta na EC2 via SSH e troca o contêiner pela nova versão
+#        6. Smoke test: acessa o IP público e confere a versão no ar
+#
+#  Configuração no GitHub (Settings > Secrets and variables > Actions):
+#    Secret   EC2_SSH_KEY   -> conteúdo do arquivo .pem da chave da EC2
+#    Variable EC2_HOST      -> IP público (ou DNS) da instância
+#    Variable EC2_USER      -> (opcional) padrão: ec2-user
+#    Variable INSTANCE_NAME -> (opcional) padrão: pagaja-ec2-01
+# =====================================================================
+name: CI/CD PagaJá
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  # ------------------------------------------------------------------
+  ci:
+    name: CI · lint, build e teste
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Lint do HTML (htmlhint)
+        run: npx --yes htmlhint@1 site/index.html
+
+      - name: Lint do Dockerfile (hadolint)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: error
+
+      - name: Build da imagem Docker
+        run: docker build -t pagaja-onepage:ci .
+
+      - name: Teste do contêiner
+        run: |
+          docker run -d --name teste -p 8080:80 -e INSTANCE_LABEL="ci-test-${GITHUB_SHA::7}" pagaja-onepage:ci
+          for i in $(seq 1 10); do
+            curl -fs http://localhost:8080/health && break
+            sleep 2
+          done
+          echo "-> /health respondeu"
+          curl -fs http://localhost:8080/ | grep -q "PagaJá" && echo "-> página carregada"
+          curl -fs http://localhost:8080/ | grep -q "ci-test-${GITHUB_SHA::7}" && echo "-> rótulo injetado"
+          docker logs teste
+          docker rm -f teste
+
+  # ------------------------------------------------------------------
+  build-push:
+    name: CD · publicar imagem (ghcr.io)
+    needs: ci
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Definir nome da imagem
+        id: meta
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Login no GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build e push (tags latest + commit)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.short_sha }}
+
+  # ------------------------------------------------------------------
+  deploy:
+    name: CD · deploy na EC2
+    needs: build-push
+    runs-on: ubuntu-latest
+    concurrency: deploy-producao
+    environment:
+      name: producao
+      url: http://${{ vars.EC2_HOST }}
+    env:
+      IMAGE: ${{ needs.build-push.outputs.image }}:${{ needs.build-push.outputs.short_sha }}
+      LABEL: ${{ vars.INSTANCE_NAME || 'pagaja-ec2-01' }} · v${{ needs.build-push.outputs.short_sha }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_ACTOR: ${{ github.actor }}
+    steps:
+      - name: Atualizar contêiner na EC2 via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ vars.EC2_HOST }}
+          username: ${{ vars.EC2_USER || 'ec2-user' }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          envs: IMAGE,LABEL,GH_TOKEN,GH_ACTOR
+          script: |
+            set -e
+            echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+            docker pull "$IMAGE"
+            docker rm -f pagaja 2>/dev/null || true
+            docker run -d --name pagaja --restart unless-stopped \
+              -p 80:80 -e INSTANCE_LABEL="$LABEL" "$IMAGE"
+            docker logout ghcr.io
+            docker image prune -f
+            docker ps --filter name=pagaja
+
+      - name: Smoke test no IP público
+        run: |
+          for i in $(seq 1 15); do
+            if curl -fs "http://${{ vars.EC2_HOST }}/health"; then break; fi
+            sleep 3
+          done
+          curl -fs "http://${{ vars.EC2_HOST }}/" | grep -q "v${{ needs.build-push.outputs.short_sha }}"
+          echo "Versão v${{ needs.build-push.outputs.short_sha }} no ar em http://${{ vars.EC2_HOST }}"
